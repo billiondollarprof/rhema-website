@@ -9,14 +9,16 @@
  * without leaving the website.
  *
  * How it goes:
- *   1. Read content/testimonials.json (later: what admins publish in the
- *      app, Menu, Website). Nothing real yet: the section stays hidden.
+ *   1. Read what admins publish in the app (Menu, Website, request 340),
+ *      through the app's Worker; content/testimonials.json only when the
+ *      app cannot be reached. Nothing published: the sections stay hidden.
  *   2. Each video becomes a card on the ring: its cover photo, a play sign,
  *      a title. The ring turns slowly, follows a drag, the arrow keys, and
  *      (on a computer) the page scroll.
  *   3. Tap a card: the ring stops and the video plays over the page. Close
  *      it: the ring turns again.
  *   4. The written testimonials sit under the ring as cards.
+ *   5. Life at the hospital (request 340) is a second ring, the same way.
  *
  * Never: put a typed word into the page as code (only as plain text), or
  * play a link from anywhere but TikTok, YouTube or Instagram.
@@ -272,10 +274,10 @@
   }
 
   // ===== 5. Start: read the content, then show what is real =====
-  function start(content) {
-    var section = document.getElementById('testimonials')
-    if (!section) return
-    var videos = (content.videos || [])
+  // Turns the list of videos into what the ring plays; drops any link that
+  // cannot play here.
+  function playable(list) {
+    return (list || [])
       .map(function (v) {
         var play = playerFor(String(v.url || ''))
         if (!play) return null
@@ -289,6 +291,26 @@
       })
       .filter(Boolean)
       .slice(0, 12)
+  }
+
+  // Shows one section of videos (Testimonials, or Life at the hospital).
+  var playerBuilt = false
+  function showSection(id, videos, words) {
+    var section = document.getElementById(id)
+    if (!section || (!videos.length && !words.length)) return
+    section.hidden = false
+    var link = document.querySelector('a[data-nav="' + id + '"]')
+    if (link) link.hidden = false
+    if (videos.length) {
+      if (!playerBuilt) buildPlayer(), (playerBuilt = true)
+      section.querySelector('.tring-block').hidden = false
+      buildRing(section.querySelector('.tring-view'), videos, section.querySelector('.tring-caption'))
+    }
+    var list = section.querySelector('.twords')
+    if (words.length && list) buildWords(list, words)
+  }
+
+  function start(content) {
     var words = (content.words || [])
       .filter(function (w) {
         return w && typeof w.quote === 'string' && w.quote.trim()
@@ -301,25 +323,51 @@
         }
       })
       .slice(0, 12)
-    if (!videos.length && !words.length) return
-    section.hidden = false
-    var link = document.querySelector('a[data-nav="testimonials"]')
-    if (link) link.hidden = false
-    if (videos.length) {
-      buildPlayer()
-      section.querySelector('.tring-block').hidden = false
-      buildRing(section.querySelector('.tring-view'), videos, section.querySelector('.tring-caption'))
-    }
-    if (words.length) buildWords(section.querySelector('.twords'), words)
+    showSection('testimonials', playable(content.videos), words)
+    showSection('life', playable(content.life), [])
   }
 
-  // The content file; a test can hand its own in (window.RHEMA_TESTIMONIALS).
-  if (window.RHEMA_TESTIMONIALS) start(window.RHEMA_TESTIMONIALS)
-  else
-    fetch('/content/testimonials.json', { cache: 'no-store' })
+  // ===== 6. Where the content comes from =====
+  // What admins publish in the app (Menu, Website, request 340), through the
+  // app's Worker: the testing website reads the testing app, the live
+  // website the live app. The app answers { videos, life, words } with
+  // { link, title } and { name, words }; here they become the file's shape.
+  var APP =
+    location.hostname === 'web.rhemamedical.app'
+      ? 'https://rhemamedical.app'
+      : 'https://testing.rhemamedical.app'
+  function fromApp(answer) {
+    var video = function (v) {
+      return { url: v && v.link, title: v && v.title }
+    }
+    return {
+      videos: (answer.videos || []).map(video),
+      life: (answer.life || []).map(video),
+      words: (answer.words || []).map(function (w) {
+        return { quote: w && w.words, who: w && w.name }
+      }),
+    }
+  }
+  // The file in content/, used only when the app cannot be reached.
+  function fromFile() {
+    return fetch('/content/testimonials.json', { cache: 'no-store' })
       .then(function (r) {
         return r.ok ? r.json() : {}
       })
       .then(start)
       .catch(function () {})
+  }
+
+  // A test can hand its own in (window.RHEMA_TESTIMONIALS).
+  if (window.RHEMA_TESTIMONIALS) start(window.RHEMA_TESTIMONIALS)
+  else
+    fetch(APP + '/api/website/content', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('app')
+        return r.json()
+      })
+      .then(function (answer) {
+        start(fromApp(answer))
+      })
+      .catch(fromFile)
 })()
